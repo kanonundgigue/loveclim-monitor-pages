@@ -11,16 +11,48 @@ button { cursor: pointer; }
 input:focus-visible,button:focus-visible { outline: 3px solid #5b9fe4; outline-offset: 2px; }
 #status { min-height: 1.55rem; color: #9c312d; }
 #workspace { height: 100dvh; display: flex; flex-direction: column; background: white; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 1rem; border-bottom: 1px solid #d9e2e8; }
-#notice { color: #425a6d; }
+#workspace .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; padding: .45rem clamp(.65rem,2vw,1.5rem); border-bottom: 1px solid #dce3eb; background: #fff; position:relative; z-index:1; }
+#notice { color: #425a6d; font-size:.85rem; flex-basis:100%; }
+#notice:empty { display:none; }
 #frame-slot { min-height: 0; flex: 1; display: flex; }
 iframe { border: 0; width: 100%; }
 @media(max-width: 32rem) { #gate { margin: 6vh 1rem; padding: 1.25rem; } }
 
-#external-links a { display: inline-block; color: #195486; padding: .5rem; text-underline-offset: .15em; }
+#workspace .toolbar-home, #external-links a, #toolbar-options summary {
+  display: inline-flex; align-items: center; justify-content: center; gap: .42rem;
+  min-height: 38px; padding: .44rem .7rem; border: 1px solid transparent;
+  border-radius: .5rem; color: #30485c; background: transparent;
+  font: 500 .88rem/1.25 system-ui, sans-serif; text-decoration: none;
+}
+#workspace .toolbar-home { border-color: #d6e0e9; background: #eef4f8; color: #235476; font-weight: 650; }
+#workspace .toolbar-home:hover, #external-links a:hover, #toolbar-options summary:hover { background: #e8f0f6; color: #18466a; }
+#external-links { display:flex; flex:1 1 auto; min-width:0; gap:.2rem; flex-wrap:wrap; }
+#external-links:empty { display:none; }
+#external-links:not(:empty)::before { content:"GitHub"; align-self:center; color:#52697b; font-size:.75rem; font-weight:650; margin-right:.2rem; }
+#external-links a { border-color:#e0e7ed; white-space:normal; text-align:left; }
+#external-links a .external-arrow { font-size:.85em; color:#52697b; flex:none; }
+#toolbar-options { margin-left:auto; position:relative; flex:none; }
+#toolbar-options summary { cursor:pointer; width:38px; padding:.4rem; list-style:none; color:#52697b; }
+#toolbar-options summary::-webkit-details-marker { display:none; }
+#toolbar-options[open] summary { background:#e8f0f6; }
+#toolbar-options .toolbar-popover {
+  position:absolute; right:0; top:calc(100% + .35rem); padding:.35rem;
+  min-width:10.5rem; background:white; border:1px solid #dce3eb;
+  border-radius:.6rem; box-shadow:0 .35rem 1rem #182b3c1f;
+}
+#toolbar-options #lock { width:100%; min-height:38px; text-align:left; border:0; background:transparent; color:#425a6d; font-size:.85rem; padding:.45rem .6rem; }
+#toolbar-options #lock:hover { background:#f3f5f7; }
+#workspace .toolbar a:focus-visible, #toolbar-options summary:focus-visible { outline:3px solid #5b9fe4; outline-offset:2px; }
+@media(max-width: 42rem) {
+  #external-links { order:3; flex-basis:100%; gap:.3rem; }
+  #external-links a { flex:0 1 auto; min-height:36px; padding:.4rem .55rem; font-size:.8rem; }
+  #notice { order:4; }
+}
 
 .remember { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 .remember input { margin: 0; }
 .remember-note { font-size: .85rem; margin: 0; color: #425a6d; }
 
 #loading { margin: 18vh auto; text-align: center; color: #425a6d; padding: 1rem; }
+
+#toolbar-options:not([open]) .toolbar-popover { display:none; }

@@ -129,6 +129,7 @@ function show(path,mode="push") {
   setRoute(path,mode);
   if (current===path&&frame)return;
   current = path;
+  $("toolbar-options").open = false;
   $("notice").textContent = "";
   frame?.remove();
   frame = document.createElement("iframe");
@@ -149,7 +150,16 @@ function show(path,mode="push") {
           if (url.protocol !== "https:" || url.username || url.password) continue;
           const link = document.createElement("a");
           link.href = url.href;
-          link.textContent = sourceLink.textContent;
+          // The URLs and labels remain inside authenticated content. The
+          // compact labels improve scanning without changing destinations.
+          link.title = sourceLink.textContent;
+          link.textContent = ({"LOVECLIM source code (GitHub)": "LOVECLIM model",
+            "Monitor generation source (GitHub)": "Monitor source",
+            "Monitor publishing repository (GitHub)": "Publishing repo"})[sourceLink.textContent] || sourceLink.textContent;
+          link.setAttribute("aria-label", sourceLink.textContent + ", external link");
+          const arrow = document.createElement("span");
+          arrow.className = "external-arrow"; arrow.setAttribute("aria-hidden", "true");
+          arrow.textContent = "↗"; link.append(arrow);
           link.target = "_self";
           link.rel = "noopener noreferrer";
           link.referrerPolicy = "no-referrer";
@@ -263,7 +273,25 @@ async function restoreRemembered() {
     if (attempt === session) unlockButton.disabled = false;
   }
 }
-$("home").addEventListener("click", () => show("index.html"));
+$("home").addEventListener("click", () => {
+  $("toolbar-options").open = false;
+  show("index.html");
+});
+const toolbarOptions = $("toolbar-options");
+toolbarOptions.addEventListener("keydown", event => {
+  if (event.target === toolbarOptions.querySelector("summary") && ["Enter", " "].includes(event.key)) {
+    event.preventDefault(); if (!event.repeat) toolbarOptions.open = !toolbarOptions.open;
+  }
+  if (event.key === "Escape" && toolbarOptions.open) {
+    event.preventDefault(); toolbarOptions.open = false;
+    toolbarOptions.querySelector("summary").focus();
+  }
+});
+document.addEventListener("pointerdown", event => {
+  if (!toolbarOptions.contains(event.target)) toolbarOptions.open = false;
+});
+// The iframe is separate; also dismiss the small menu when focus moves into it.
+window.addEventListener("blur", () => { toolbarOptions.open = false; });
 function restoreRoute() { if (pages) show(currentRoute(),"replace"); }
 window.addEventListener("popstate",restoreRoute);
 window.addEventListener("hashchange",restoreRoute);
@@ -272,6 +300,7 @@ function reset(showPassword=true) {
   frame?.remove(); frame = null; current = null; pages = null; routes=null; routeIds=null;
   $("frame-slot").replaceChildren();
   $("external-links").replaceChildren();
+  toolbarOptions.open = false;
   $("workspace").hidden = true;
   $("gate").hidden = !showPassword;
   $("loading").hidden = showPassword;
