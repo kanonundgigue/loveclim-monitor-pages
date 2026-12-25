@@ -3,6 +3,22 @@ const $ = id => document.getElementById(id);
 let pages = null, frame = null, current = null, session = 0;
 let routes=null,routeIds=null;
 const payloadDigests = new WeakMap();
+const hasOwn = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
+function bounded(promise, milliseconds, label) {
+  let timer;
+  return Promise.race([promise, new Promise((_,reject) => {
+    timer=setTimeout(()=>reject(Error(label)), milliseconds);
+  })]).finally(()=>clearTimeout(timer));
+}
+async function fetchText(name, milliseconds) {
+  const abort=new AbortController();
+  const timer=setTimeout(()=>abort.abort(),milliseconds);
+  try {
+    const response=await fetch(name,{cache:"no-store",credentials:"omit",signal:abort.signal});
+    if (!response.ok) throw Error("Unavailable");
+    return await response.text();
+  } finally { clearTimeout(timer); }
+}
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 function validatePayload(payload) {
   if (payload.v !== 1 || payload.alg !== "AES-GCM" ||
@@ -27,15 +43,13 @@ async function decryptWithKey(payload, key) {
   for (const path of Object.keys(bundle.pages)) {
     const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(path)));
     const id=Array.from(digest.slice(0,12),x=>x.toString(16).padStart(2,"0")).join("");
-    if (Object.hasOwn(bundle.routes,id)) throw Error("Duplicate route");
+    if (hasOwn(bundle.routes,id)) throw Error("Duplicate route");
     bundle.routes[id]=path;bundle.routeIds[path]=id;
   }
   return bundle;
 }
 async function fetchPayload() {
-  const response = await fetch("payload.json", {cache: "no-store", credentials: "omit"});
-  if (!response.ok) throw Error("Unavailable");
-  const raw = await response.text();
+  const raw = await fetchText("payload.json",30000);
   const payload = JSON.parse(raw);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   payloadDigests.set(payload, Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2,"0")).join(""));
@@ -43,9 +57,7 @@ async function fetchPayload() {
 }
 async function attachCheckTime(bundle, payload, key) {
   try {
-    const response = await fetch("heartbeat.json", {cache:"no-store",credentials:"omit"});
-    if (!response.ok) throw Error("Unavailable");
-    const record = await response.json();
+    const record = JSON.parse(await fetchText("heartbeat.json",5000));
     if (record.v !== 1 || bytes(record.iv).length !== 12) throw Error("Format");
     const plain = await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes(record.iv)},key,bytes(record.ct));
     const check = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(plain));
@@ -59,7 +71,10 @@ async function attachCheckTime(bundle, payload, key) {
 // Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
 // to this origin; use a path-qualified database name to avoid sibling page collisions.
 const dbName = "protected-monitor:" + new URL(".", location.href).pathname;
-async function rememberStorage(action, value) {
+async function rememberStorage(action,value) {
+  return bounded(rememberStorageImpl(action,value),3000,"Storage unavailable");
+}
+async function rememberStorageImpl(action, value) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open(dbName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore("keys");
@@ -81,16 +96,20 @@ const bridge = '<script>document.addEventListener("click",function(e){const a=e.
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
 function currentRoute() {
   const match=/^#p=([0-9a-f]{24})$/.exec(location.hash);
-  return match&&routes&&Object.hasOwn(routes,match[1])?routes[match[1]]:"index.html";
+  return match&&routes&&hasOwn(routes,match[1])?routes[match[1]]:"index.html";
 }
 function setRoute(path,mode) {
-  if (!routeIds || !Object.hasOwn(routeIds,path))return;
+  if (!routeIds || !hasOwn(routeIds,path))return;
   const url=new URL(location.href);
   url.hash=path==="index.html"?"":"p="+routeIds[path];
-  if (url.hash!==location.hash) history[mode==="replace"?"replaceState":"pushState"](null,"",url);
+  if (url.hash!==location.hash) {
+    // Some embedded or restricted browsers disallow history mutation.
+    // The authenticated report must remain accessible in that case.
+    try { history[mode==="replace"?"replaceState":"pushState"](null,"",url); } catch {}
+  }
 }
 function show(path,mode="push") {
-  if (!pages || !Object.hasOwn(pages, path)) return;
+  if (!pages || !hasOwn(pages, path)) return;
   setRoute(path,mode);
   if (current===path&&frame)return;
   current = path;
@@ -134,7 +153,7 @@ window.addEventListener("message", event => {
   try {
     const url = new URL(event.data.href, "https://bundle.invalid/" + current);
     const path = decodeURIComponent(url.pathname.slice(1));
-    if (url.origin === "https://bundle.invalid" && !url.search && Object.hasOwn(pages, path)) {
+    if (url.origin === "https://bundle.invalid" && !url.search && hasOwn(pages, path)) {
       show(path);
     } else if (url.origin === "https://doi.org" && !url.username && !url.password && pages[current].includes('href="'+url.href+'"')) {
       window.location.assign(url.href);
@@ -147,9 +166,9 @@ const unlockButton = $("unlock").querySelector("button");
 function reveal(bundle) {
   pages = bundle.pages;
   routes=bundle.routes;routeIds=bundle.routeIds;
+  show(currentRoute(),"replace");
   $("gate").hidden = true;
   $("workspace").hidden = false;
-  show(currentRoute(),"replace");
   $("status").textContent = "";
 }
 $("unlock").addEventListener("submit", async event => {
