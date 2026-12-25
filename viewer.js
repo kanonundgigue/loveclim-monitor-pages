@@ -12,7 +12,7 @@ async function decrypt(payload, password) {
   const data = await crypto.subtle.decrypt({name: "AES-GCM", iv: bytes(payload.iv)}, key, bytes(payload.ct));
   return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(data));
 }
-const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
+const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;if(a.dataset.external==="true"&&a.target==="_blank"&&h.startsWith("https://"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
 function show(path) {
   if (!pages || !Object.hasOwn(pages, path)) return;
@@ -21,7 +21,8 @@ function show(path) {
   frame?.remove();
   frame = document.createElement("iframe");
   frame.title = "Unlocked monitor document";
-  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
+  frame.referrerPolicy = "no-referrer";
   const html = pages[path].replace(/<head(?:\s[^>]*)?>/i, match => match + csp);
   frame.srcdoc = html.replace(/<\/body>/i, bridge + "</body>");
   $("frame-slot").replaceChildren(frame);
