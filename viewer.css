@@ -1,0 +1,18 @@
+:root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #182b3c; background: #f5f7f9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+#gate { max-width: 27rem; margin: 12vh auto 3rem; padding: 2rem; background: #fff; border: 1px solid #d9e2e8; border-radius: .75rem; }
+h1 { margin: 0; font-size: 1.6rem; }
+form { display: grid; gap: .6rem; margin-top: 1.5rem; }
+input, button { font: inherit; padding: .55rem .8rem; border: 1px solid #9cb2c6; border-radius: .35rem; }
+form button { background: #195486; color: white; cursor: pointer; }
+button { cursor: pointer; }
+input:focus-visible,button:focus-visible { outline: 3px solid #5b9fe4; outline-offset: 2px; }
+#status { min-height: 1.55rem; color: #9c312d; }
+#workspace { height: 100dvh; display: flex; flex-direction: column; background: white; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 1rem; border-bottom: 1px solid #d9e2e8; }
+#notice { color: #425a6d; }
+#frame-slot { min-height: 0; flex: 1; display: flex; }
+iframe { border: 0; width: 100%; }
+@media(max-width: 32rem) { #gate { margin: 6vh 1rem; padding: 1.25rem; } }
