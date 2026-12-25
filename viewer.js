@@ -1,6 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let pages = null, frame = null, current = null, session = 0;
+const payloadDigests = new WeakMap();
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 function validatePayload(payload) {
   if (payload.v !== 1 || payload.alg !== "AES-GCM" ||
@@ -24,7 +25,26 @@ async function decryptWithKey(payload, key) {
 async function fetchPayload() {
   const response = await fetch("payload.json", {cache: "no-store", credentials: "omit"});
   if (!response.ok) throw Error("Unavailable");
-  return response.json();
+  const raw = await response.text();
+  const payload = JSON.parse(raw);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  payloadDigests.set(payload, Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2,"0")).join(""));
+  return payload;
+}
+async function attachCheckTime(bundle, payload, key) {
+  try {
+    const response = await fetch("heartbeat.json", {cache:"no-store",credentials:"omit"});
+    if (!response.ok) throw Error("Unavailable");
+    const record = await response.json();
+    if (record.v !== 1 || bytes(record.iv).length !== 12) throw Error("Format");
+    const plain = await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes(record.iv)},key,bytes(record.ct));
+    const check = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(plain));
+    if (check.payloadDigest !== payloadDigests.get(payload) ||
+        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} JST$/.test(check.checked)) throw Error("Incompatible publication");
+    bundle.pages["index.html"] = bundle.pages["index.html"].replace(
+      '<span id="monitor-check-time">Not available</span>',
+      '<span id="monitor-check-time">'+check.checked+'</span>');
+  } catch { /* The science pages remain valid; do not claim an unverified check. */ }
 }
 // Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
 // to this origin; use a path-qualified database name to avoid sibling page collisions.
@@ -120,6 +140,7 @@ $("unlock").addEventListener("submit", async event => {
     const key = await deriveKey(payload, $("password").value);
     $("password").value = "";
     const bundle = await decryptWithKey(payload, key);
+    await attachCheckTime(bundle, payload, key);
     if (attempt !== session) return;
     let storageError = false;
     try {
@@ -157,6 +178,7 @@ async function restoreRemembered() {
           record.key.extractable || record.key.algorithm.name !== "AES-GCM" ||
           record.key.usages.length !== 1 || record.key.usages[0] !== "decrypt") throw Error("Stale key");
       const bundle = await decryptWithKey(payload, record.key);
+      await attachCheckTime(bundle, payload, record.key);
       if (attempt !== session) return;
       reveal(bundle);
     } catch {
