@@ -63,9 +63,11 @@ async function attachCheckTime(bundle, payload, key) {
     const check = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(plain));
     if (check.payloadDigest !== payloadDigests.get(payload) ||
         !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} JST$/.test(check.checked)) throw Error("Incompatible publication");
-    bundle.pages["index.html"] = bundle.pages["index.html"].replace(
-      '<span id="monitor-check-time">Not available</span>',
-      '<span id="monitor-check-time">'+check.checked+'</span>');
+    for (const path of Object.keys(bundle.pages).filter(isCatalogue)) {
+      bundle.pages[path] = bundle.pages[path].replace(
+        '<span id="monitor-check-time">Not available</span>',
+        '<span id="monitor-check-time">'+check.checked+'</span>');
+    }
   } catch { /* The science pages remain valid; do not claim an unverified check. */ }
 }
 // Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
@@ -94,6 +96,7 @@ async function rememberStorageImpl(action, value) {
 }
 const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
+const isCatalogue = path => path === "index.html" || /^filter-[0-9a-f]{32}\.html$/.test(path);
 function currentRoute() {
   const match=/^#p=([0-9a-f]{24})$/.exec(location.hash);
   return match&&routes&&hasOwn(routes,match[1])?routes[match[1]]:"index.html";
@@ -123,7 +126,7 @@ function show(path,mode="push") {
   $("external-links").replaceChildren();
   // Render only explicitly marked external links from the authenticated index
   // outside the sandbox. Standard anchor navigation works without a popup or postMessage.
-  if (path === "index.html") {
+  if (isCatalogue(path)) {
     documentHtml = documentHtml.replace(/<p data-external-container="true">([\s\S]*?)<\/p>/g, (_, contents) => {
       const template = document.createElement("template");
       template.innerHTML = contents;
