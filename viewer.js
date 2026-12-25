@@ -11,13 +11,50 @@ function bounded(promise, milliseconds, label) {
     timer=setTimeout(()=>reject(Error(label)), milliseconds);
   })]).finally(()=>clearTimeout(timer));
 }
-async function fetchText(name, milliseconds) {
+// Download percentages count decoded response bytes, not elapsed time.
+const payloadSizeHint=Number(document.querySelector('meta[name="monitor-payload-bytes"]')?.content);
+function stage(label, percent=null) {
+  const activeGate=!$("gate").hidden;
+  const status=activeGate?$("status"):$("loading-status");
+  const bar=activeGate?$("unlock-progress"):$("loading-progress");
+  if(status.textContent!==label)status.textContent=label;
+  $("status").classList.toggle("working",activeGate);
+  bar.hidden=false;
+  if(percent===null)bar.removeAttribute("value");
+  else {bar.max=100;bar.value=percent;}
+}
+function clearProgress() {
+  $("unlock-progress").hidden=true;
+  $("status").classList.remove("working");
+}
+const mb=n=>(n/1e6).toFixed(1)+" MB";
+async function fetchText(name, milliseconds, onDownload=null) {
   const abort=new AbortController();
   const timer=setTimeout(()=>abort.abort(),milliseconds);
   try {
     const response=await fetch(name,{cache:"no-store",credentials:"omit",signal:abort.signal});
     if (!response.ok) throw Error("Unavailable");
-    return await response.text();
+    if(!onDownload || !response.body?.getReader)return await response.text();
+    // Content-Length refers to compressed bytes when Content-Encoding is set.
+    // The gate publishes the uncompressed size as a hint for compressed/CDN
+    // responses; stale hints are never used as authentication or completion proof.
+    const encoding=response.headers.get("Content-Encoding");
+    const length=Number(response.headers.get("Content-Length"));
+    const exact=(!encoding || encoding==="identity") && Number.isSafeInteger(length) && length>0;
+    const total=exact?length:payloadSizeHint;
+    const reader=response.body.getReader(), decoder=new TextDecoder();
+    const chunks=[];let received=0;
+    onDownload(received,total,exact,false);
+    while(true) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      received+=value.byteLength;
+      chunks.push(decoder.decode(value,{stream:true}));
+      onDownload(received,total,exact,false);
+    }
+    chunks.push(decoder.decode());
+    onDownload(received,total,exact,true);
+    return chunks.join("");
   } finally { clearTimeout(timer); }
 }
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
@@ -70,7 +107,22 @@ async function parsePayload(raw) {
   payloadRaw.set(payload,raw);
   return payload;
 }
-async function fetchPayload() { return parsePayload(await fetchText("payload.json",30000)); }
+async function fetchPayload() {
+  stage("Downloading encrypted data…");
+  let lastUpdate=0;
+  const raw=await fetchText("payload.json",30000,(received,total,exact,done)=>{
+    const now=performance.now();
+    if(!done && received!==0 && now-lastUpdate<100)return;
+    lastUpdate=now;
+    const known=Number.isSafeInteger(total)&&total>0&&received<=total;
+    const percent=done?100:known?Math.min(99,Math.floor(100*received/total)):null;
+    const count=mb(received)+(known?" / "+mb(total):"");
+    const progress=percent===null?"": " · "+(!done&&!exact?"~":"")+percent+"%";
+    stage("Downloading encrypted data… "+count+progress,percent);
+  });
+  stage("Checking downloaded data…");
+  return parsePayload(raw);
+}
 async function readCheck(key) {
   try {
     const record = JSON.parse(await fetchText("heartbeat.json",5000));
@@ -247,21 +299,26 @@ function reveal(bundle) {
   $("loading").hidden = true;
   $("workspace").hidden = false;
   $("status").textContent = "";
+  clearProgress();
 }
 $("unlock").addEventListener("submit", async event => {
   event.preventDefault();
   const attempt = ++session;
   const remember = $("remember").checked;
   unlockButton.disabled = true;
-  $("status").textContent = "Unlocking…";
+  stage("Starting download…");
   try {
     const payload = await fetchPayload();
+    stage("Verifying password…");
     const key = await deriveKey(payload, $("password").value);
     $("password").value = "";
+    stage("Decrypting monitor data…");
     const bundle = await decryptWithKey(payload, key);
+    stage("Checking latest monitor update…");
     const check=await readCheck(key);
     attachCheckTime(bundle,payload,check);
     if (attempt !== session) return;
+    stage("Preparing monitor…");
     let storageError = false;
     try {
       if (remember) {
@@ -287,6 +344,7 @@ $("unlock").addEventListener("submit", async event => {
     if (attempt === session) {
       $("password").value = "";
       unlockButton.disabled = false;
+      clearProgress();
     }
   }
 });
@@ -294,6 +352,7 @@ function showGate() {
   $("loading").hidden=true;
   $("workspace").hidden=true;
   $("gate").hidden=false;
+  clearProgress();
 }
 async function restoreRemembered() {
   const attempt = ++session;
@@ -302,6 +361,7 @@ async function restoreRemembered() {
   $("loading").hidden=false;
   $("gate").hidden=true;
   $("workspace").hidden=true;
+  stage("Checking browser session…");
   if (rememberBlocked()) {
     unlockButton.disabled=true;
     try { await rememberStorage("delete"); }
@@ -319,12 +379,15 @@ async function restoreRemembered() {
     if (!(record.key instanceof CryptoKey) || record.key.extractable ||
         record.key.algorithm.name !== "AES-GCM" ||
         record.key.usages.length !== 1 || record.key.usages[0] !== "decrypt") throw Error("Stale key");
+    stage("Checking latest monitor update…");
     let check=await readCheck(record.key);
     if (attempt !== session) return;
+    stage("Checking saved download…");
     let payload=await cachedPayload(check), bundle=null;
     if (payload) {
       try {
         if(record.salt!==payload.salt) throw Error("Stale cache");
+        stage("Decrypting saved monitor data…");
         bundle=await decryptWithKey(payload,record.key);
       } catch {payload=null;bundle=null;}
     }
@@ -333,11 +396,12 @@ async function restoreRemembered() {
     if (attempt !== session) return;
     try {
       if (record.salt !== payload.salt) throw Error("Stale key");
-      if (!bundle) bundle=await decryptWithKey(payload,record.key);
-      if(!usedCache && (!check || check.payloadDigest!==payloadDigests.get(payload)))check=await readCheck(record.key);
+      if (!bundle) { stage("Decrypting monitor data…"); bundle=await decryptWithKey(payload,record.key); }
+      if(!usedCache && (!check || check.payloadDigest!==payloadDigests.get(payload))) { stage("Checking latest monitor update…"); check=await readCheck(record.key); }
       attachCheckTime(bundle,payload,check);
       if (attempt !== session) return;
       if (rememberBlocked()) { showGate(); return; }
+      stage("Preparing monitor…");
       reveal(bundle);
       if(!usedCache) await saveCiphertext(payload,check);
     } catch {
@@ -386,6 +450,7 @@ function reset(showPassword=true) {
   $("password").value = "";
   $("remember").checked = false;
   $("status").textContent = "";
+  clearProgress();
   unlockButton.disabled = false;
 }
 $("lock").addEventListener("click", async () => {
