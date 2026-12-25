@@ -22,3 +22,5 @@ iframe { border: 0; width: 100%; }
 .remember { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 .remember input { margin: 0; }
 .remember-note { font-size: .85rem; margin: 0; color: #425a6d; }
+
+#loading { margin: 18vh auto; text-align: center; color: #425a6d; padding: 1rem; }

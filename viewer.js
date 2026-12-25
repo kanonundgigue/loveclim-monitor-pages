@@ -49,9 +49,11 @@ async function decryptWithKey(payload, key) {
   // Legacy opaque filter paths can migrate to an existing authenticated
   // catalogue path, never to a public URL. Older bundles omit this map.
   for (const [alias,target] of Object.entries(bundle.routeAliases || {})) {
-    if (!/^filter-[0-9a-f]{32}\.html$/.test(alias) ||
-        !/^filter-[0-9a-f]{32}\.html$/.test(target) ||
-        !hasOwn(bundle.pages,target) || hasOwn(bundle.pages,alias)) throw Error("Invalid filter alias");
+    const filterAlias=/^filter-[0-9a-f]{32}\.html$/.test(alias) && /^filter-[0-9a-f]{32}\.html$/.test(target);
+    const reportAlias=/^reports\/gb\/([0-9a-f]{20})\/(?:current|archive)\/monitor\.html$/.exec(alias);
+    const sameExperiment=reportAlias && target==="reports/gb/"+reportAlias[1]+"/monitor.html";
+    if ((!filterAlias && !sameExperiment) ||
+        !hasOwn(bundle.pages,target) || hasOwn(bundle.pages,alias)) throw Error("Invalid authenticated route alias");
     const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(alias)));
     const id=Array.from(digest.slice(0,12),x=>x.toString(16).padStart(2,"0")).join("");
     if (hasOwn(bundle.routes,id)) throw Error("Duplicate route");
@@ -182,6 +184,7 @@ function reveal(bundle) {
   routes=bundle.routes;routeIds=bundle.routeIds;
   show(currentRoute(),"replace");
   $("gate").hidden = true;
+  $("loading").hidden = true;
   $("workspace").hidden = false;
   $("status").textContent = "";
 }
@@ -219,13 +222,24 @@ $("unlock").addEventListener("submit", async event => {
     }
   }
 });
+function showGate() {
+  $("loading").hidden=true;
+  $("workspace").hidden=true;
+  $("gate").hidden=false;
+}
 async function restoreRemembered() {
   const attempt = ++session;
+  // Start from a neutral loading state. No gate flash on an opted-in reload,
+  // and no catalogue iframe until the authenticated requested route is known.
+  $("loading").hidden=false;
+  $("gate").hidden=true;
+  $("workspace").hidden=true;
   let record;
-  try { record = await rememberStorage("get"); } catch { return; }
-  if (!record || attempt !== session) return;
+  try { record = await rememberStorage("get"); }
+  catch { if (attempt===session) showGate(); return; }
+  if (attempt !== session) return;
+  if (!record) {showGate();return;}
   unlockButton.disabled = true;
-  $("status").textContent = "Unlocking remembered browser…";
   try {
     const payload = await fetchPayload();
     if (attempt !== session) return;
@@ -240,11 +254,11 @@ async function restoreRemembered() {
     } catch {
       if (attempt !== session) return;
       try { await rememberStorage("delete"); }
-      catch { $("status").textContent = "The saved key could not be removed. Clear browser site data to forget it."; return; }
-      $("status").textContent = "The saved key no longer works. Enter the password again.";
+      catch { if (attempt===session) {showGate();$("status").textContent = "The saved key could not be removed. Clear browser site data to forget it.";} return; }
+      if (attempt===session) {showGate();$("status").textContent = "The saved key no longer works. Enter the password again.";}
     }
   } catch {
-    if (attempt === session) $("status").textContent = "The monitor is unavailable. Please try again.";
+    if (attempt === session) {showGate();$("status").textContent = "The monitor is unavailable. Please try again.";}
   } finally {
     if (attempt === session) unlockButton.disabled = false;
   }
@@ -253,13 +267,14 @@ $("home").addEventListener("click", () => show("index.html"));
 function restoreRoute() { if (pages) show(currentRoute(),"replace"); }
 window.addEventListener("popstate",restoreRoute);
 window.addEventListener("hashchange",restoreRoute);
-function reset() {
+function reset(showPassword=true) {
   ++session;
   frame?.remove(); frame = null; current = null; pages = null; routes=null; routeIds=null;
   $("frame-slot").replaceChildren();
   $("external-links").replaceChildren();
   $("workspace").hidden = true;
-  $("gate").hidden = false;
+  $("gate").hidden = !showPassword;
+  $("loading").hidden = showPassword;
   $("password").value = "";
   $("remember").checked = false;
   $("status").textContent = "";
@@ -275,5 +290,5 @@ $("lock").addEventListener("click", async () => {
 });
 // No plaintext document survives navigation. An opted-in key can reopen it via
 // IndexedDB after a reload or return; a normal session always requires the password.
-window.addEventListener("pagehide", reset);
+window.addEventListener("pagehide", () => reset(false));
 window.addEventListener("pageshow", restoreRemembered);
