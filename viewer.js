@@ -1,6 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let pages = null, frame = null, current = null, session = 0;
+let routes=null,routeIds=null;
 const payloadDigests = new WeakMap();
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 function validatePayload(payload) {
@@ -20,6 +21,15 @@ async function decryptWithKey(payload, key) {
   const data = await crypto.subtle.decrypt({name: "AES-GCM", iv: bytes(payload.iv)}, key, bytes(payload.ct));
   const bundle = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(data));
   if (!bundle.pages || typeof bundle.pages["index.html"] !== "string") throw Error("Format");
+  // Opaque fragment IDs are computed only from authenticated bundle paths.
+  // Neither filenames nor experiment names appear in the public address.
+  bundle.routes=Object.create(null);bundle.routeIds=Object.create(null);
+  for (const path of Object.keys(bundle.pages)) {
+    const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(path)));
+    const id=Array.from(digest.slice(0,12),x=>x.toString(16).padStart(2,"0")).join("");
+    if (Object.hasOwn(bundle.routes,id)) throw Error("Duplicate route");
+    bundle.routes[id]=path;bundle.routeIds[path]=id;
+  }
   return bundle;
 }
 async function fetchPayload() {
@@ -69,8 +79,20 @@ async function rememberStorage(action, value) {
 }
 const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
-function show(path) {
+function currentRoute() {
+  const match=/^#p=([0-9a-f]{24})$/.exec(location.hash);
+  return match&&routes&&Object.hasOwn(routes,match[1])?routes[match[1]]:"index.html";
+}
+function setRoute(path,mode) {
+  if (!routeIds || !Object.hasOwn(routeIds,path))return;
+  const url=new URL(location.href);
+  url.hash=path==="index.html"?"":"p="+routeIds[path];
+  if (url.hash!==location.hash) history[mode==="replace"?"replaceState":"pushState"](null,"",url);
+}
+function show(path,mode="push") {
   if (!pages || !Object.hasOwn(pages, path)) return;
+  setRoute(path,mode);
+  if (current===path&&frame)return;
   current = path;
   $("notice").textContent = "";
   frame?.remove();
@@ -124,9 +146,10 @@ window.addEventListener("message", event => {
 const unlockButton = $("unlock").querySelector("button");
 function reveal(bundle) {
   pages = bundle.pages;
+  routes=bundle.routes;routeIds=bundle.routeIds;
   $("gate").hidden = true;
   $("workspace").hidden = false;
-  show("index.html");
+  show(currentRoute(),"replace");
   $("status").textContent = "";
 }
 $("unlock").addEventListener("submit", async event => {
@@ -194,9 +217,12 @@ async function restoreRemembered() {
   }
 }
 $("home").addEventListener("click", () => show("index.html"));
+function restoreRoute() { if (pages) show(currentRoute(),"replace"); }
+window.addEventListener("popstate",restoreRoute);
+window.addEventListener("hashchange",restoreRoute);
 function reset() {
   ++session;
-  frame?.remove(); frame = null; current = null; pages = null;
+  frame?.remove(); frame = null; current = null; pages = null; routes=null; routeIds=null;
   $("frame-slot").replaceChildren();
   $("external-links").replaceChildren();
   $("workspace").hidden = true;
