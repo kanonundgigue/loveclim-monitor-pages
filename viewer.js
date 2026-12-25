@@ -86,6 +86,28 @@ async function attachCheckTime(bundle, payload, key) {
 // Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
 // to this origin; use a path-qualified database name to avoid sibling page collisions.
 const dbName = "protected-monitor:" + new URL(".", location.href).pathname;
+// Nonsecret, synchronous opt-out tombstone closes the reload race before
+// IndexedDB deletion commits. No key/password is stored here. Path-scoped
+// localStorage persists across tabs/reloads; sessionStorage is a fallback.
+const forgetMarker=dbName+":explicit-forget";
+function rememberBlocked() {
+  for (const storage of ["localStorage","sessionStorage"]) {
+    try { if (globalThis[storage].getItem(forgetMarker)==="1") return true; } catch {}
+  }
+  return false;
+}
+function blockRemember() {
+  for (const storage of ["localStorage","sessionStorage"]) {
+    try { globalThis[storage].setItem(forgetMarker,"1"); } catch {}
+  }
+  return rememberBlocked();
+}
+function unblockRemember() {
+  for (const storage of ["localStorage","sessionStorage"]) {
+    try { globalThis[storage].removeItem(forgetMarker); } catch {}
+  }
+  return !rememberBlocked();
+}
 async function rememberStorage(action,value) {
   return bounded(rememberStorageImpl(action,value),3000,"Storage unavailable");
 }
@@ -213,15 +235,21 @@ $("unlock").addEventListener("submit", async event => {
     if (attempt !== session) return;
     let storageError = false;
     try {
-      if (remember) await rememberStorage("put", {key, salt: payload.salt});
-      else await rememberStorage("delete");
-    } catch { storageError = true; }
+      if (remember) {
+        await rememberStorage("put", {key, salt: payload.salt});
+        if (!unblockRemember()) throw Error("Unable to remember after forget");
+      } else {
+        blockRemember();
+        await rememberStorage("delete");
+      }
+    } catch { storageError = true; blockRemember(); }
     if (attempt !== session) return;
     reveal(bundle);
     if (storageError && remember) $("notice").textContent = "This browser could not remember the key.";
     if (storageError && !remember) $("notice").textContent = "Browser storage is unavailable. If this browser was remembered before, clear its site data to forget the key.";
   } catch {
     if (attempt === session) {
+      blockRemember();
       try { await rememberStorage("delete"); } catch { /* storage denied */ }
       $("status").textContent = "Unable to unlock. Check the password and try again.";
     }
@@ -244,6 +272,13 @@ async function restoreRemembered() {
   $("loading").hidden=false;
   $("gate").hidden=true;
   $("workspace").hidden=true;
+  if (rememberBlocked()) {
+    unlockButton.disabled=true;
+    try { await rememberStorage("delete"); }
+    catch { if (attempt===session) $("status").textContent="Unable to forget browser storage. Clear this site's data in browser settings."; }
+    if (attempt===session) { showGate(); unlockButton.disabled=false; }
+    return;
+  }
   let record;
   try { record = await rememberStorage("get"); }
   catch { if (attempt===session) showGate(); return; }
@@ -260,6 +295,7 @@ async function restoreRemembered() {
       const bundle = await decryptWithKey(payload, record.key);
       await attachCheckTime(bundle, payload, record.key);
       if (attempt !== session) return;
+      if (rememberBlocked()) { showGate(); return; }
       reveal(bundle);
     } catch {
       if (attempt !== session) return;
@@ -310,12 +346,17 @@ function reset(showPassword=true) {
   unlockButton.disabled = false;
 }
 $("lock").addEventListener("click", async () => {
-  reset();
+  // Persist explicit forget intent before any asynchronous operation, so a
+  // reload preceding IDB commit still cannot silently unlock. If synchronous
+  // storage is blocked, show the gate only after deletion completes.
+  const marker=blockRemember();
+  reset(marker);
+  const attempt=session;
   unlockButton.disabled = true;
   try { await rememberStorage("delete"); }
-  catch { $("status").textContent = "Unable to forget browser storage. Clear this site's data in browser settings."; }
-  finally { unlockButton.disabled = false; }
-  $("password").focus();
+  catch { if (attempt===session) $("status").textContent = "Unable to forget browser storage. Clear this site's data in browser settings."; }
+  finally { if (attempt===session) { showGate(); unlockButton.disabled = false; } }
+  if (attempt===session) $("password").focus();
 });
 // No plaintext document survives navigation. An opted-in key can reopen it via
 // IndexedDB after a reload or return; a normal session always requires the password.
