@@ -46,6 +46,17 @@ async function decryptWithKey(payload, key) {
     if (hasOwn(bundle.routes,id)) throw Error("Duplicate route");
     bundle.routes[id]=path;bundle.routeIds[path]=id;
   }
+  // Legacy opaque filter paths can migrate to an existing authenticated
+  // catalogue path, never to a public URL. Older bundles omit this map.
+  for (const [alias,target] of Object.entries(bundle.routeAliases || {})) {
+    if (!/^filter-[0-9a-f]{32}\.html$/.test(alias) ||
+        !/^filter-[0-9a-f]{32}\.html$/.test(target) ||
+        !hasOwn(bundle.pages,target) || hasOwn(bundle.pages,alias)) throw Error("Invalid filter alias");
+    const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(alias)));
+    const id=Array.from(digest.slice(0,12),x=>x.toString(16).padStart(2,"0")).join("");
+    if (hasOwn(bundle.routes,id)) throw Error("Duplicate route");
+    bundle.routes[id]=target;
+  }
   return bundle;
 }
 async function fetchPayload() {
@@ -94,7 +105,7 @@ async function rememberStorageImpl(action, value) {
     });
   } finally { db.close(); }
 }
-const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
+const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#")){const target=document.getElementById(decodeURIComponent(h.slice(1)));if(target){e.preventDefault();target.scrollIntoView({block:"start"});}return;}e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
 const isCatalogue = path => path === "index.html" || /^filter-[0-9a-f]{32}\.html$/.test(path);
 function currentRoute() {
