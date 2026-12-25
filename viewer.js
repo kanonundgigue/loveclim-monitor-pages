@@ -94,6 +94,8 @@ window.addEventListener("message", event => {
     const path = decodeURIComponent(url.pathname.slice(1));
     if (url.origin === "https://bundle.invalid" && !url.search && Object.hasOwn(pages, path)) {
       show(path);
+    } else if (url.origin === "https://doi.org" && !url.username && !url.password && pages[current].includes('href="'+url.href+'"')) {
+      window.location.assign(url.href);
     } else {
       $("notice").textContent = "This reference is not included in the published bundle.";
     }
