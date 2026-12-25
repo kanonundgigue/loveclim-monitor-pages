@@ -250,12 +250,14 @@ function show(path,mode="push") {
           if (url.protocol !== "https:" || url.username || url.password) continue;
           const link = document.createElement("a");
           link.href = url.href;
+          if (url.hostname==="app.notion.com") link.classList.add("external-link-notion");
           // The URLs and labels remain inside authenticated content. The
           // compact labels improve scanning without changing destinations.
           link.title = sourceLink.textContent;
           link.textContent = ({"LOVECLIM source code (GitHub)": "LOVECLIM model",
             "Monitor generation source (GitHub)": "Monitor source",
-            "Monitor publishing repository (GitHub)": "Publishing repo"})[sourceLink.textContent] || sourceLink.textContent;
+            "Monitor publishing repository (GitHub)": "Publishing repo",
+            "LOVECLIM klima (Notion)": "Notion"})[sourceLink.textContent] || sourceLink.textContent;
           link.setAttribute("aria-label", sourceLink.textContent + ", external link");
           const arrow = document.createElement("span");
           arrow.className = "external-arrow"; arrow.setAttribute("aria-hidden", "true");
