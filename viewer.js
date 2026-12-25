@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let pages = null, frame = null, current = null, session = 0;
 let routes=null,routeIds=null;
 const payloadDigests = new WeakMap();
+const payloadRaw = new WeakMap();
 const hasOwn = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
 function bounded(promise, milliseconds, label) {
   let timer;
@@ -61,27 +62,52 @@ async function decryptWithKey(payload, key) {
   }
   return bundle;
 }
-async function fetchPayload() {
-  const raw = await fetchText("payload.json",30000);
+async function parsePayload(raw) {
   const payload = JSON.parse(raw);
+  validatePayload(payload);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   payloadDigests.set(payload, Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2,"0")).join(""));
+  payloadRaw.set(payload,raw);
   return payload;
 }
-async function attachCheckTime(bundle, payload, key) {
+async function fetchPayload() { return parsePayload(await fetchText("payload.json",30000)); }
+async function readCheck(key) {
   try {
     const record = JSON.parse(await fetchText("heartbeat.json",5000));
     if (record.v !== 1 || bytes(record.iv).length !== 12) throw Error("Format");
     const plain = await crypto.subtle.decrypt({name:"AES-GCM",iv:bytes(record.iv)},key,bytes(record.ct));
     const check = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(plain));
-    if (check.payloadDigest !== payloadDigests.get(payload) ||
-        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} JST$/.test(check.checked)) throw Error("Incompatible publication");
-    for (const path of Object.keys(bundle.pages).filter(isCatalogue)) {
-      bundle.pages[path] = bundle.pages[path].replace(
-        '<span id="monitor-check-time">Not available</span>',
-        '<span id="monitor-check-time">'+check.checked+'</span>');
-    }
-  } catch { /* The science pages remain valid; do not claim an unverified check. */ }
+    if (!/^[0-9a-f]{64}$/.test(check.payloadDigest) ||
+        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} JST$/.test(check.checked)) throw Error("Format");
+    return check;
+  } catch { return null; }
+}
+function attachCheckTime(bundle,payload,check) {
+  if (!check || check.payloadDigest!==payloadDigests.get(payload)) return false;
+  for (const path of Object.keys(bundle.pages).filter(isCatalogue)) {
+    bundle.pages[path] = bundle.pages[path].replace(
+      '<span id="monitor-check-time">Not available</span>',
+      '<span id="monitor-check-time">'+check.checked+'</span>');
+  }
+  return true;
+}
+// Cache only the already-public ciphertext, never the decrypted pages or password.
+// The authenticated heartbeat is fetched no-store on every remembered reload.
+// Do not rely on stored metadata as integrity proof: recompute SHA-256 and authenticate AES-GCM.
+async function cachedPayload(check) {
+  if(!check)return null;
+  try {
+    const stored=await rememberStorage("get",undefined,"payload");
+    if (!stored || stored.digest!==check.payloadDigest || typeof stored.raw!=="string")return null;
+    const payload=await parsePayload(stored.raw);
+    if(payloadDigests.get(payload)!==check.payloadDigest)return null;
+    return payload;
+  } catch {return null;}
+}
+async function saveCiphertext(payload,check) {
+  if (!check || check.payloadDigest!==payloadDigests.get(payload) || rememberBlocked())return;
+  try { await rememberStorage("put",{digest:check.payloadDigest,raw:payloadRaw.get(payload)},"payload"); }
+  catch { /* Storage is optional; future reloads fetch the authenticated payload. */ }
 }
 // Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
 // to this origin; use a path-qualified database name to avoid sibling page collisions.
@@ -108,10 +134,10 @@ function unblockRemember() {
   }
   return !rememberBlocked();
 }
-async function rememberStorage(action,value) {
-  return bounded(rememberStorageImpl(action,value),3000,"Storage unavailable");
+async function rememberStorage(action,value,recordKey="current") {
+  return bounded(rememberStorageImpl(action,value,recordKey),3000,"Storage unavailable");
 }
-async function rememberStorageImpl(action, value) {
+async function rememberStorageImpl(action, value, recordKey) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open(dbName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore("keys");
@@ -122,8 +148,8 @@ async function rememberStorageImpl(action, value) {
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction("keys", action === "get" ? "readonly" : "readwrite");
       const store = transaction.objectStore("keys");
-      const request = action === "get" ? store.get("current") :
-        action === "put" ? store.put(value, "current") : store.delete("current");
+      const request = action === "get" ? store.get(recordKey) :
+        action === "put" ? store.put(value, recordKey) : store.delete(recordKey);
       transaction.oncomplete = () => resolve(request.result);
       transaction.onerror = transaction.onabort = () => reject(Error("Storage unavailable"));
     });
@@ -203,6 +229,8 @@ window.addEventListener("message", event => {
     const path = decodeURIComponent(url.pathname.slice(1));
     if (url.origin === "https://bundle.invalid" && !url.search && hasOwn(pages, path)) {
       show(path);
+    } else if (isCatalogue(current) && url.href === "https://github.com/kanonundgigue/LOVECLIM-monitor#adding-an-experiment-type" && pages[current].includes('data-contribution-guide="true" href="'+url.href+'"')) {
+      window.location.assign(url.href);
     } else if (url.origin === "https://doi.org" && !url.username && !url.password && pages[current].includes('href="'+url.href+'"')) {
       window.location.assign(url.href);
     } else {
@@ -231,7 +259,8 @@ $("unlock").addEventListener("submit", async event => {
     const key = await deriveKey(payload, $("password").value);
     $("password").value = "";
     const bundle = await decryptWithKey(payload, key);
-    await attachCheckTime(bundle, payload, key);
+    const check=await readCheck(key);
+    attachCheckTime(bundle,payload,check);
     if (attempt !== session) return;
     let storageError = false;
     try {
@@ -245,6 +274,7 @@ $("unlock").addEventListener("submit", async event => {
     } catch { storageError = true; blockRemember(); }
     if (attempt !== session) return;
     reveal(bundle);
+    if (remember && !storageError) await saveCiphertext(payload,check);
     if (storageError && remember) $("notice").textContent = "This browser could not remember the key.";
     if (storageError && !remember) $("notice").textContent = "Browser storage is unavailable. If this browser was remembered before, clear its site data to forget the key.";
   } catch {
@@ -286,17 +316,30 @@ async function restoreRemembered() {
   if (!record) {showGate();return;}
   unlockButton.disabled = true;
   try {
-    const payload = await fetchPayload();
+    if (!(record.key instanceof CryptoKey) || record.key.extractable ||
+        record.key.algorithm.name !== "AES-GCM" ||
+        record.key.usages.length !== 1 || record.key.usages[0] !== "decrypt") throw Error("Stale key");
+    let check=await readCheck(record.key);
+    if (attempt !== session) return;
+    let payload=await cachedPayload(check), bundle=null;
+    if (payload) {
+      try {
+        if(record.salt!==payload.salt) throw Error("Stale cache");
+        bundle=await decryptWithKey(payload,record.key);
+      } catch {payload=null;bundle=null;}
+    }
+    const usedCache=!!bundle;
+    if (!bundle) payload=await fetchPayload();
     if (attempt !== session) return;
     try {
-      if (record.salt !== payload.salt || !(record.key instanceof CryptoKey) ||
-          record.key.extractable || record.key.algorithm.name !== "AES-GCM" ||
-          record.key.usages.length !== 1 || record.key.usages[0] !== "decrypt") throw Error("Stale key");
-      const bundle = await decryptWithKey(payload, record.key);
-      await attachCheckTime(bundle, payload, record.key);
+      if (record.salt !== payload.salt) throw Error("Stale key");
+      if (!bundle) bundle=await decryptWithKey(payload,record.key);
+      if(!usedCache && (!check || check.payloadDigest!==payloadDigests.get(payload)))check=await readCheck(record.key);
+      attachCheckTime(bundle,payload,check);
       if (attempt !== session) return;
       if (rememberBlocked()) { showGate(); return; }
       reveal(bundle);
+      if(!usedCache) await saveCiphertext(payload,check);
     } catch {
       if (attempt !== session) return;
       try { await rememberStorage("delete"); }
@@ -353,7 +396,7 @@ $("lock").addEventListener("click", async () => {
   reset(marker);
   const attempt=session;
   unlockButton.disabled = true;
-  try { await rememberStorage("delete"); }
+  try { await rememberStorage("delete"); await rememberStorage("delete",undefined,"payload"); }
   catch { if (attempt===session) $("status").textContent = "Unable to forget browser storage. Clear this site's data in browser settings."; }
   finally { if (attempt===session) { showGate(); unlockButton.disabled = false; } }
   if (attempt===session) $("password").focus();
