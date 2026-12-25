@@ -2,15 +2,50 @@
 const $ = id => document.getElementById(id);
 let pages = null, frame = null, current = null, session = 0;
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
-async function decrypt(payload, password) {
+function validatePayload(payload) {
   if (payload.v !== 1 || payload.alg !== "AES-GCM" ||
-      payload.kdf !== "PBKDF2-SHA256" || payload.iter !== 600000) throw Error("Format");
+      payload.kdf !== "PBKDF2-SHA256" || payload.iter !== 600000 ||
+      bytes(payload.salt).length !== 16 || bytes(payload.iv).length !== 12) throw Error("Format");
+}
+async function deriveKey(payload, password) {
+  validatePayload(payload);
   const keyMaterial = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
-  const key = await crypto.subtle.deriveKey(
+  return crypto.subtle.deriveKey(
     {name: "PBKDF2", salt: bytes(payload.salt), iterations: payload.iter, hash: "SHA-256"},
     keyMaterial, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+}
+async function decryptWithKey(payload, key) {
+  validatePayload(payload);
   const data = await crypto.subtle.decrypt({name: "AES-GCM", iv: bytes(payload.iv)}, key, bytes(payload.ct));
-  return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(data));
+  const bundle = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(data));
+  if (!bundle.pages || typeof bundle.pages["index.html"] !== "string") throw Error("Format");
+  return bundle;
+}
+async function fetchPayload() {
+  const response = await fetch("payload.json", {cache: "no-store", credentials: "omit"});
+  if (!response.ok) throw Error("Unavailable");
+  return response.json();
+}
+// Non-exportable, decrypt-only CryptoKey, not the password. IndexedDB is scoped
+// to this origin; use a path-qualified database name to avoid sibling page collisions.
+const dbName = "protected-monitor:" + new URL(".", location.href).pathname;
+async function rememberStorage(action, value) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(dbName, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("keys");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => reject(Error("Storage unavailable"));
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("keys", action === "get" ? "readonly" : "readwrite");
+      const store = transaction.objectStore("keys");
+      const request = action === "get" ? store.get("current") :
+        action === "put" ? store.put(value, "current") : store.delete("current");
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onerror = transaction.onabort = () => reject(Error("Storage unavailable"));
+    });
+  } finally { db.close(); }
 }
 const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
@@ -64,30 +99,76 @@ window.addEventListener("message", event => {
     }
   } catch { $("notice").textContent = "Unavailable reference."; }
 });
+const unlockButton = $("unlock").querySelector("button");
+function reveal(bundle) {
+  pages = bundle.pages;
+  $("gate").hidden = true;
+  $("workspace").hidden = false;
+  show("index.html");
+  $("status").textContent = "";
+}
 $("unlock").addEventListener("submit", async event => {
   event.preventDefault();
   const attempt = ++session;
-  const button = event.target.querySelector("button");
-  button.disabled = true;
+  const remember = $("remember").checked;
+  unlockButton.disabled = true;
   $("status").textContent = "Unlocking…";
   try {
-    const response = await fetch("payload.json", {cache: "no-store", credentials: "omit"});
-    if (!response.ok) throw Error("Unavailable");
-    const bundle = await decrypt(await response.json(), $("password").value);
-    if (attempt !== session) return;
-    if (!bundle.pages || typeof bundle.pages["index.html"] !== "string") throw Error("Format");
-    pages = bundle.pages;
-    $("gate").hidden = true;
-    $("workspace").hidden = false;
-    show("index.html");
-    $("status").textContent = "";
-  } catch {
-    if (attempt === session) $("status").textContent = "Unable to unlock. Check the password and try again.";
-  } finally {
+    const payload = await fetchPayload();
+    const key = await deriveKey(payload, $("password").value);
     $("password").value = "";
-    button.disabled = false;
+    const bundle = await decryptWithKey(payload, key);
+    if (attempt !== session) return;
+    let storageError = false;
+    try {
+      if (remember) await rememberStorage("put", {key, salt: payload.salt});
+      else await rememberStorage("delete");
+    } catch { storageError = true; }
+    if (attempt !== session) return;
+    reveal(bundle);
+    if (storageError && remember) $("notice").textContent = "This browser could not remember the key.";
+    if (storageError && !remember) $("notice").textContent = "Browser storage is unavailable. If this browser was remembered before, clear its site data to forget the key.";
+  } catch {
+    if (attempt === session) {
+      try { await rememberStorage("delete"); } catch { /* storage denied */ }
+      $("status").textContent = "Unable to unlock. Check the password and try again.";
+    }
+  } finally {
+    if (attempt === session) {
+      $("password").value = "";
+      unlockButton.disabled = false;
+    }
   }
 });
+async function restoreRemembered() {
+  const attempt = ++session;
+  let record;
+  try { record = await rememberStorage("get"); } catch { return; }
+  if (!record || attempt !== session) return;
+  unlockButton.disabled = true;
+  $("status").textContent = "Unlocking remembered browser…";
+  try {
+    const payload = await fetchPayload();
+    if (attempt !== session) return;
+    try {
+      if (record.salt !== payload.salt || !(record.key instanceof CryptoKey) ||
+          record.key.extractable || record.key.algorithm.name !== "AES-GCM" ||
+          record.key.usages.length !== 1 || record.key.usages[0] !== "decrypt") throw Error("Stale key");
+      const bundle = await decryptWithKey(payload, record.key);
+      if (attempt !== session) return;
+      reveal(bundle);
+    } catch {
+      if (attempt !== session) return;
+      try { await rememberStorage("delete"); }
+      catch { $("status").textContent = "The saved key could not be removed. Clear browser site data to forget it."; return; }
+      $("status").textContent = "The saved key no longer works. Enter the password again.";
+    }
+  } catch {
+    if (attempt === session) $("status").textContent = "The monitor is unavailable. Please try again.";
+  } finally {
+    if (attempt === session) unlockButton.disabled = false;
+  }
+}
 $("home").addEventListener("click", () => show("index.html"));
 function reset() {
   ++session;
@@ -97,11 +178,19 @@ function reset() {
   $("workspace").hidden = true;
   $("gate").hidden = false;
   $("password").value = "";
+  $("remember").checked = false;
   $("status").textContent = "";
+  unlockButton.disabled = false;
 }
-$("lock").addEventListener("click", () => {
+$("lock").addEventListener("click", async () => {
   reset();
+  unlockButton.disabled = true;
+  try { await rememberStorage("delete"); }
+  catch { $("status").textContent = "Unable to forget browser storage. Clear this site's data in browser settings."; }
+  finally { unlockButton.disabled = false; }
   $("password").focus();
 });
-// Prevent history/back-forward cache from retaining the decrypted document.
+// No plaintext document survives navigation. An opted-in key can reopen it via
+// IndexedDB after a reload or return; a normal session always requires the password.
 window.addEventListener("pagehide", reset);
+window.addEventListener("pageshow", restoreRemembered);

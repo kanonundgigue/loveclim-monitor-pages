@@ -18,3 +18,7 @@ iframe { border: 0; width: 100%; }
 @media(max-width: 32rem) { #gate { margin: 6vh 1rem; padding: 1.25rem; } }
 
 #external-links a { display: inline-block; color: #195486; padding: .5rem; text-underline-offset: .15em; }
+
+.remember { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+.remember input { margin: 0; }
+.remember-note { font-size: .85rem; margin: 0; color: #425a6d; }
