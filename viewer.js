@@ -12,7 +12,7 @@ async function decrypt(payload, password) {
   const data = await crypto.subtle.decrypt({name: "AES-GCM", iv: bytes(payload.iv)}, key, bytes(payload.ct));
   return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(data));
 }
-const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;if(a.dataset.external==="true"&&a.target==="_blank"&&h.startsWith("https://"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
+const bridge = '<script>document.addEventListener("click",function(e){const a=e.target.closest("a[href]");if(!a)return;const h=a.getAttribute("href");if(h.startsWith("#"))return;e.preventDefault();parent.postMessage({kind:"monitor-link",href:h},"*")},true);<\/script>';
 const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">';
 function show(path) {
   if (!pages || !Object.hasOwn(pages, path)) return;
@@ -21,9 +21,33 @@ function show(path) {
   frame?.remove();
   frame = document.createElement("iframe");
   frame.title = "Unlocked monitor document";
-  frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
+  frame.setAttribute("sandbox", "allow-scripts");
   frame.referrerPolicy = "no-referrer";
-  const html = pages[path].replace(/<head(?:\s[^>]*)?>/i, match => match + csp);
+  let documentHtml = pages[path];
+  $("external-links").replaceChildren();
+  // Render only explicitly marked external links from the authenticated index
+  // outside the sandbox. Standard anchor navigation works without a popup or postMessage.
+  if (path === "index.html") {
+    documentHtml = documentHtml.replace(/<p data-external-container="true">([\s\S]*?)<\/p>/g, (_, contents) => {
+      const template = document.createElement("template");
+      template.innerHTML = contents;
+      for (const sourceLink of template.content.querySelectorAll('a[data-external="true"]')) {
+        try {
+          const url = new URL(sourceLink.getAttribute("href"));
+          if (url.protocol !== "https:" || url.username || url.password) continue;
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.textContent = sourceLink.textContent;
+          link.target = "_self";
+          link.rel = "noopener noreferrer";
+          link.referrerPolicy = "no-referrer";
+          $("external-links").append(link);
+        } catch { /* Invalid external link; do not navigate. */ }
+      }
+      return "";
+    });
+  }
+  const html = documentHtml.replace(/<head(?:\s[^>]*)?>/i, match => match + csp);
   frame.srcdoc = html.replace(/<\/body>/i, bridge + "</body>");
   $("frame-slot").replaceChildren(frame);
 }
@@ -65,13 +89,19 @@ $("unlock").addEventListener("submit", async event => {
   }
 });
 $("home").addEventListener("click", () => show("index.html"));
-$("lock").addEventListener("click", () => {
+function reset() {
   ++session;
   frame?.remove(); frame = null; current = null; pages = null;
   $("frame-slot").replaceChildren();
+  $("external-links").replaceChildren();
   $("workspace").hidden = true;
   $("gate").hidden = false;
   $("password").value = "";
   $("status").textContent = "";
+}
+$("lock").addEventListener("click", () => {
+  reset();
   $("password").focus();
 });
+// Prevent history/back-forward cache from retaining the decrypted document.
+window.addEventListener("pagehide", reset);

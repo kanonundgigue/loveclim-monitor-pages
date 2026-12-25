@@ -16,3 +16,5 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; paddin
 #frame-slot { min-height: 0; flex: 1; display: flex; }
 iframe { border: 0; width: 100%; }
 @media(max-width: 32rem) { #gate { margin: 6vh 1rem; padding: 1.25rem; } }
+
+#external-links a { display: inline-block; color: #195486; padding: .5rem; text-underline-offset: .15em; }
